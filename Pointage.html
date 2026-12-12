@@ -1,0 +1,444 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pointage</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:16px/1.4 system-ui,-apple-system,"Segoe UI",Arial,sans-serif;background:#fff;color:#000}
+header{background:#000;color:#fff;padding:12px 16px;display:flex;justify-content:space-between;align-items:center}
+header h1{margin:0;font-size:20px;letter-spacing:.5px}
+select,input,button{font:inherit}
+header select{background:#000;color:#fff;border:1px solid #fff;padding:2px 6px}
+nav{display:flex;overflow-x:auto;border-bottom:2px solid #000;position:sticky;top:0;background:#fff}
+nav button{background:none;border:0;padding:10px 12px;cursor:pointer;white-space:nowrap;color:#000;border-bottom:4px solid transparent}
+nav button.on{border-bottom-color:#000;font-weight:700}
+nav i{display:inline-block;width:7px;height:7px;border-radius:50%;background:#000;margin-left:4px;vertical-align:middle}
+main{max-width:900px;margin:0 auto;padding:14px}
+.card{border:2px solid #000;padding:14px;margin-bottom:14px}
+.blk{background:#000;color:#fff}
+.blk small{color:#ccc}
+.big{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:12px 0}
+.big button{padding:26px 8px;font-size:22px;font-weight:700;background:#000;color:#fff;border:0;cursor:pointer}
+.big button:active{background:#444}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}
+.grid div{border:1px solid #fff;padding:8px}
+.grid b{display:block;font-size:22px}
+.date{font-size:20px;text-transform:capitalize;margin:4px 0}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{border:1px solid #000;padding:5px 6px;text-align:left}
+th{background:#000;color:#fff;font-weight:600}
+tr.tot td{font-weight:700;background:#eee}
+tr.we td{background:#f0f0f0}
+tr.al td{color:#c00000;font-weight:600}
+.red{color:#c00000;font-weight:700}
+.wrap{overflow-x:auto}
+td input,td select{width:100%;border:1px solid #888;padding:3px;background:#fff;color:#000;min-width:78px}
+.btns{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.btns button{padding:10px 14px;background:#fff;border:2px solid #000;cursor:pointer;font-weight:600}
+h2{font-size:17px;margin:18px 0 8px}
+.tl{display:grid;grid-template-columns:1fr 1fr;gap:4px 16px}
+.auth{max-width:520px;margin:18px auto}
+.auth label{display:block;margin:10px 0 4px}
+.auth input{width:100%;padding:8px;border:1px solid #888}
+.auth button,.account button{padding:8px 12px;background:#fff;border:2px solid #000;cursor:pointer;font-weight:600;margin:8px 6px 0 0}
+.account{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+#sync-status{font-size:12px;color:#ccc}
+</style>
+</head>
+<body>
+<header><h1>Pointage</h1><div class="account"><span id="sync-status" role="status"></span><span id="account"></span><select id="yr" onchange="setYear(this.value)" hidden></select></div></header>
+<section id="auth" class="card auth" aria-live="polite"></section>
+<nav id="tabs" hidden></nav>
+<main id="v" hidden></main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="supabase-config.js"></script>
+<script>
+var DATA = {};
+var K='pointage_v3',KC='pointage_v3_cfg';
+var MOIS=['janv.','févr.','mars','avr.','mai','juin','juil.','août','sept.','oct.','nov.','déc.'];
+var JOURS=['dim.','lun.','mar.','mer.','jeu.','ven.','sam.'];
+var NOTES=['CP','RTT','Maladie','Absence','Récupération','Télétravail','Formation','OFF','Férié','Demi-journée CP'];
+function ld(k,def){try{var x=JSON.parse(localStorage.getItem(k));return x&&typeof x==='object'?x:def}catch(e){return def}}
+var D=ld(K,{}),C=ld(KC,{});
+if(!C.y)C.y=new Date().getFullYear();
+if(!C.base)C.base=474;
+var WK=null;
+var tab='jour';
+var supa=null,activeUser=null,cloudReady=false,cacheDKey=K,cacheCKey=KC,syncChannel=null,localBackup=null;
+function setSyncStatus(message){document.getElementById('sync-status').textContent=message}
+function save(syncConfig){
+  try{localStorage.setItem(cacheDKey,JSON.stringify(D));localStorage.setItem(cacheCKey,JSON.stringify(C))}
+  catch(e){setSyncStatus('Impossible d’enregistrer sur cet appareil.')}
+  if(cloudReady&&syncConfig!==false)syncSettings();
+}
+async function syncSettings(){
+  if(!supa||!activeUser||!cloudReady)return;
+  setSyncStatus('Synchronisation…');
+  try{
+    var result=await supa.from('pointage_settings').upsert({user_id:activeUser.id,value:C},{onConflict:'user_id'});
+    if(result.error)throw result.error;
+    setSyncStatus('Synchronisé');
+  }catch(e){setSyncStatus('Erreur de synchronisation des réglages.');console.error(e)}
+}
+async function syncDay(k){
+  if(!supa||!activeUser||!cloudReady)return;
+  setSyncStatus('Synchronisation…');
+  try{
+    var result=D[k]
+      ?await supa.from('pointage_days').upsert({user_id:activeUser.id,day:k,entry:D[k]},{onConflict:'user_id,day'})
+      :await supa.from('pointage_days').delete().eq('user_id',activeUser.id).eq('day',k);
+    if(result.error)throw result.error;
+    setSyncStatus('Synchronisé');
+  }catch(e){setSyncStatus('Erreur de synchronisation des pointages.');console.error(e)}
+}
+function p2(n){return(n<10?'0':'')+n}
+function fm(x){return Math.floor(x/60)+'h'+p2(Math.round(x%60))}
+function tm(s){if(!s)return null;var a=s.split(':');return(+a[0])*60+(+a[1])}
+function kd(n){if(!n)return'';if(n==='OFF')return'off';if(/^Férié/i.test(n))return'ferie';if(n==='Télétravail'||n==='Formation')return'work';return'abs'}
+function key(d){return d.getFullYear()+'-'+p2(d.getMonth()+1)+'-'+p2(d.getDate())}
+function kd2d(k){return new Date(+k.slice(0,4),+k.slice(5,7)-1,+k.slice(8))}
+function sh(k,n){var d=kd2d(k);d.setDate(d.getDate()+n);return key(d)}
+function info(k){
+  var e=D[k]||{},m=tm(e.m),s=tm(e.s),t=kd(e.n);
+  if(m==null||s==null||t==='off'||t==='ferie'||t==='abs')return{ok:false};
+  if(s<m)s+=1440;
+  var pr=s-m,pa=(m<780&&s>=810)?30:0;
+  return{ok:true,m:m,s:s,pr:pr,pa:pa,w:pr-pa};
+}
+function short(k){var i=info(k),p=info(sh(k,-1));return i.ok&&p.ok&&(1440+i.m-p.s)<660}
+function series(y){
+  var out=[],cur=null,last=null;
+  for(var t=new Date(y,0,1);t.getFullYear()===y;t.setDate(t.getDate()+1)){
+    if(info(key(t)).ok){if(!cur)cur={a:new Date(t),n:0};cur.n++;cur.b=new Date(t)}
+    else if(cur){if(cur.n>6)out.push(cur);cur=null}
+  }
+  if(cur&&cur.n>6)out.push(cur);
+  return out;
+}
+function weeks(){
+  if(WK)return WK;
+  var iv=[];
+  Object.keys(D).sort().forEach(function(k){
+    var i=info(k);if(!i.ok)return;
+    var d=kd2d(k),b=Math.round(Date.UTC(d.getFullYear(),d.getMonth(),d.getDate())/86400000)*1440;
+    iv.push([b+i.m,b+i.s]);
+  });
+  iv.sort(function(a,b){return a[0]-b[0]});
+  var W={};
+  for(var j=0;j<iv.length;j++){
+    var e=iv[j][1],nx=iv[j+1],wk=Math.floor((Math.floor(e/1440)+3)/7);
+    var w=W[wk]=W[wk]||{best:0,unk:false};
+    if(!nx)w.unk=true;else w.best=Math.max(w.best,nx[0]-e);
+  }
+  WK=Object.keys(W).map(function(x){
+    var a=new Date(1970,0,1+x*7-3),b=new Date(1970,0,1+x*7-3+6),w=W[x];
+    return{a:a,b:b,best:w.best,bad:!w.unk&&w.best<2160};
+  });
+  return WK;
+}
+function badWeeks(){return weeks().filter(function(w){return w.bad})}
+function wkTxt(l){return l.map(function(w){return dm(w.a)+' → '+dm(w.b)+' (plus long repos '+fm(w.best)+')'}).join(' ; ')}
+function dm(d){return p2(d.getDate())+'/'+p2(d.getMonth()+1)}
+function mstats(y,mo){
+  var n=new Date(y,mo+1,0).getDate(),r={j:0,w:0,pr:0,pa:0,h:[0,0,0,0],fer:0,abs:0,off:0,days:[]};
+  for(var d=1;d<=n;d++){
+    var k=y+'-'+p2(mo+1)+'-'+p2(d),e=D[k]||{},i=info(k),t=kd(e.n);
+    if(t==='ferie')r.fer++;else if(t==='abs')r.abs++;else if(t==='off')r.off++;
+    if(i.ok){
+      r.j++;r.w+=i.w;r.pr+=i.pr;r.pa+=i.pa;
+      var a=Math.max(0,i.w-C.base),b=Math.max(0,i.w-600);
+      r.h[0]+=a;r.h[1]+=b;
+      if(short(k)){r.h[2]+=a;r.h[3]+=b}
+    }
+    r.days.push({k:k,d:d,i:i,e:e,al:short(k)||short(sh(k,1))});
+  }
+  var s0=new Date(y,mo,1),s1=new Date(y,mo,n);
+  r.ser=series(y).filter(function(s){return s.a<=s1&&s.b>=s0});
+  r.wk=badWeeks().filter(function(w){return w.a<=s1&&w.b>=s0});
+  return r;
+}
+function ystats(y){
+  var r={j:0,w:0,h:[0,0,0,0],ser:series(y).length,wk:badWeeks().filter(function(w){return w.a<=new Date(y,11,31)&&w.b>=new Date(y,0,1)}).length};
+  for(var m=0;m<12;m++){var s=mstats(y,m);r.j+=s.j;r.w+=s.w;for(var q=0;q<4;q++)r.h[q]+=s.h[q]}
+  return r;
+}
+function hasData(y,m){var p=y+'-'+p2(m+1)+'-';for(var k in D)if(k.indexOf(p)===0&&(D[k].m||D[k].s||D[k].n))return true;return false}
+function labs(){var b=fm(C.base);return['HSupp base '+b+'/j','HSupp base 10h/j','HSupp base '+b+'/j · repos < 11h','HSupp base 10h/j · repos < 11h']}
+function setv(k,f,v){
+  var e=D[k]=D[k]||{};
+  if(v)e[f]=v;else delete e[f];
+  if(!e.m&&!e.s&&!e.n)delete D[k];
+  WK=null;save(false);syncDay(k);render();
+}
+function stamp(f){
+  var now=new Date(),k=key(now),e=D[k]||{},v=p2(now.getHours())+':'+p2(now.getMinutes());
+  if(e[f]&&!confirm('Remplacer '+e[f]+' par '+v+' ?'))return;
+  setv(k,f,v);
+}
+function setYear(v){C.y=+v;save();render()}
+function setTab(t){tab=t;if(typeof t==='number'){C.mo=t;save()}render()}
+function setBase(v){var m=tm(v);if(m){C.base=m;save();render()}}
+function curMo(){return typeof tab==='number'?tab:(C.mo!=null?C.mo:new Date().getMonth())}
+function serTxt(l){return l.length?l.map(function(s){return dm(s.a)+' → '+dm(s.b)+' ('+s.n+' j)'}).join(', '):'aucune'}
+
+function showAuth(message){
+  activeUser=null;cloudReady=false;
+  document.getElementById('auth').hidden=false;
+  document.getElementById('tabs').hidden=true;
+  document.getElementById('v').hidden=true;
+  document.getElementById('yr').hidden=true;
+  document.getElementById('account').textContent='';
+  var panel=document.getElementById('auth');
+  if(!supa){
+    panel.innerHTML='<h2>Configuration requise</h2><p>Le service de synchronisation n’est pas encore configuré. Renseignez l’URL et la clé publique du projet dans <code>supabase-config.js</code>.</p>';
+    return;
+  }
+  panel.innerHTML='<h2>Connexion à Pointage</h2>'
+    +'<label for="email">Adresse e-mail</label><input id="email" type="email" autocomplete="username" required>'
+    +'<label for="password">Mot de passe</label><input id="password" type="password" autocomplete="current-password" required>'
+    +'<div><button type="button" onclick="signIn()">Se connecter</button><button type="button" onclick="signUp()">Créer un compte</button></div>'
+    +'<p id="auth-message" role="status"></p>';
+  if(message)setAuthMessage(message);
+}
+function setAuthMessage(message){
+  var node=document.getElementById('auth-message');
+  if(node)node.textContent=message;
+}
+function authCredentials(){
+  return{email:document.getElementById('email').value.trim(),password:document.getElementById('password').value};
+}
+async function signIn(){
+  try{
+    var c=authCredentials();
+    if(!c.email||!c.password){setAuthMessage('Saisissez votre adresse e-mail et votre mot de passe.');return}
+    setAuthMessage('Connexion…');
+    var result=await supa.auth.signInWithPassword(c);
+    if(result.error)setAuthMessage('Échec de connexion : '+result.error.message);
+  }catch(e){setAuthMessage('Connexion impossible. Vérifiez votre réseau et réessayez.')}
+}
+async function signUp(){
+  try{
+    var c=authCredentials();
+    if(!c.email||!c.password){setAuthMessage('Saisissez votre adresse e-mail et votre mot de passe.');return}
+    setAuthMessage('Création du compte…');
+    var result=await supa.auth.signUp(c);
+    if(result.error)setAuthMessage('Échec de création du compte : '+result.error.message);
+    else if(!result.data.session)setAuthMessage('Compte créé. Confirmez votre adresse e-mail, puis connectez-vous.');
+  }catch(e){setAuthMessage('Création impossible. Vérifiez votre réseau et réessayez.')}
+}
+function showAccount(email){
+  var container=document.getElementById('account'),label=document.createElement('span'),button=document.createElement('button');
+  label.textContent=email;
+  button.type='button';button.textContent='Déconnexion';button.onclick=signOut;
+  var items=[label];
+  if(localBackup){
+    var backupButton=document.createElement('button');
+    backupButton.type='button';backupButton.textContent='Télécharger la sauvegarde locale';backupButton.onclick=downloadLocalBackup;
+    items.push(backupButton);
+  }
+  items.push(button);
+  container.replaceChildren.apply(container,items);
+}
+function downloadLocalBackup(){
+  if(!localBackup)return;
+  var a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([JSON.stringify(localBackup,null,2)],{type:'application/json'}));
+  a.download='pointage_sauvegarde_locale.json';document.body.appendChild(a);a.click();a.remove();
+  setTimeout(function(){URL.revokeObjectURL(a.href)},1000);
+}
+async function signOut(){
+  try{
+    var result=await supa.auth.signOut();
+    if(result.error){setSyncStatus('Échec de déconnexion.');console.error(result.error)}
+  }catch(e){setSyncStatus('Échec de déconnexion.');console.error(e)}
+}
+async function loadCloudData(user){
+  activeUser=user;cloudReady=false;
+  cacheDKey=K+'_'+user.id;cacheCKey=KC+'_'+user.id;localBackup=null;
+  setSyncStatus('Chargement…');
+  document.getElementById('auth').hidden=true;
+  document.getElementById('tabs').hidden=false;
+  document.getElementById('v').hidden=false;
+  document.getElementById('yr').hidden=false;
+  showAccount(user.email||'Compte connecté');
+  try{
+    var localD=ld(cacheDKey,ld(K,{})),localC=ld(cacheCKey,ld(KC,C));
+    var daysResult=await supa.from('pointage_days').select('day,entry').eq('user_id',user.id);
+    if(daysResult.error)throw daysResult.error;
+    if(daysResult.data.length===0&&Object.keys(localD).length){
+      var rows=Object.keys(localD).map(function(day){return{user_id:user.id,day:day,entry:localD[day]}});
+      var migrated=await supa.from('pointage_days').upsert(rows,{onConflict:'user_id,day'});
+      if(migrated.error)throw migrated.error;
+      D=localD;
+      setSyncStatus('Pointages de cet appareil transférés.');
+    }else{
+      D={};
+      daysResult.data.forEach(function(row){D[row.day]=row.entry});
+      var localKeys=Object.keys(localD);
+      var differs=localKeys.length!==daysResult.data.length||localKeys.some(function(day){
+        return!D[day]||JSON.stringify(D[day])!==JSON.stringify(localD[day]);
+      });
+      if(localKeys.length&&daysResult.data.length&&differs){
+        localBackup={days:localD,settings:localC};
+        try{localStorage.setItem(cacheDKey+'_backup',JSON.stringify(localBackup))}catch(e){}
+      }
+    }
+    var settingsResult=await supa.from('pointage_settings').select('value').eq('user_id',user.id).maybeSingle();
+    if(settingsResult.error)throw settingsResult.error;
+    if(settingsResult.data)C=settingsResult.data.value||C;
+    else{
+      C=localC;
+      var migratedSettings=await supa.from('pointage_settings').upsert({user_id:user.id,value:C},{onConflict:'user_id'});
+      if(migratedSettings.error)throw migratedSettings.error;
+    }
+    if(!C.y)C.y=new Date().getFullYear();
+    if(!C.base)C.base=474;
+    WK=null;cloudReady=true;
+    try{
+      localStorage.setItem(cacheDKey,JSON.stringify(D));localStorage.setItem(cacheCKey,JSON.stringify(C));
+      localStorage.removeItem(K);localStorage.removeItem(KC);
+    }catch(e){setSyncStatus('Cloud connecté ; cache local indisponible.')}
+    render();
+    showAccount(user.email||'Compte connecté');
+    if(daysResult.data.length)setSyncStatus(localBackup?'Données cloud chargées ; sauvegarde locale disponible.':'Synchronisé');
+    subscribeToChanges(user);
+  }catch(e){
+    console.error(e);
+    showAuth('Impossible de charger les données. Vérifiez le schéma Supabase et les règles RLS, puis réessayez.');
+  }
+}
+function subscribeToChanges(user){
+  if(syncChannel)supa.removeChannel(syncChannel);
+  syncChannel=supa.channel('pointage-'+user.id)
+    .on('postgres_changes',{event:'*',schema:'public',table:'pointage_days',filter:'user_id=eq.'+user.id},function(payload){
+      if(!cloudReady||!activeUser||activeUser.id!==user.id)return;
+      if(payload.eventType==='DELETE')delete D[payload.old.day];
+      else D[payload.new.day]=payload.new.entry;
+      WK=null;
+      try{localStorage.setItem(cacheDKey,JSON.stringify(D))}catch(e){setSyncStatus('Cloud synchronisé ; cache local indisponible.')}
+      render();setSyncStatus('Synchronisé');
+    })
+    .on('postgres_changes',{event:'*',schema:'public',table:'pointage_settings',filter:'user_id=eq.'+user.id},function(payload){
+      if(!cloudReady||!activeUser||activeUser.id!==user.id||payload.eventType==='DELETE')return;
+      C=payload.new.value||C;
+      try{localStorage.setItem(cacheCKey,JSON.stringify(C))}catch(e){setSyncStatus('Cloud synchronisé ; cache local indisponible.')}
+      render();setSyncStatus('Synchronisé');
+    })
+    .subscribe(function(status){
+      if(status==='CHANNEL_ERROR'||status==='TIMED_OUT')setSyncStatus('Synchronisation en direct indisponible ; rechargez la page.');
+    });
+}
+async function startAuth(){
+  var config=window.POINTAGE_SUPABASE||{};
+  if(window.supabase&&config.url&&config.anonKey){
+    try{
+      supa=window.supabase.createClient(config.url,config.anonKey);
+      var sessionResult=await supa.auth.getSession();
+      if(sessionResult.error)throw sessionResult.error;
+      supa.auth.onAuthStateChange(function(event,session){
+        if(event==='SIGNED_OUT'){
+          if(syncChannel){supa.removeChannel(syncChannel);syncChannel=null}
+          D={};C={y:new Date().getFullYear(),base:474};WK=null;
+          showAuth('Vous êtes déconnecté.');
+        }else if(event==='SIGNED_IN'&&session)setTimeout(function(){loadCloudData(session.user)},0);
+      });
+      if(sessionResult.data.session)await loadCloudData(sessionResult.data.session.user);
+      else showAuth('');
+    }catch(e){console.error(e);showAuth('Impossible de contacter Supabase. Vérifiez la configuration et réessayez.')}
+  }else showAuth('');
+}
+
+function render(){
+  var yrs={};yrs[C.y]=1;yrs[new Date().getFullYear()]=1;
+  for(var k in D)yrs[k.slice(0,4)]=1;
+  document.getElementById('yr').innerHTML=Object.keys(yrs).sort().map(function(y){return'<option'+(y==C.y?' selected':'')+'>'+y+'</option>'}).join('');
+  var h='';
+  [['recap','Récap'],['jour','Jour']].forEach(function(a){h+='<button class="'+(tab===a[0]?'on':'')+'" onclick="setTab(\''+a[0]+'\')">'+a[1]+'</button>'});
+  for(var m=0;m<12;m++)h+='<button class="'+(tab===m?'on':'')+'" onclick="setTab('+m+')">'+MOIS[m]+(hasData(C.y,m)?'<i></i>':'')+'</button>';
+  document.getElementById('tabs').innerHTML=h;
+  document.getElementById('v').innerHTML=tab==='recap'?vRecap():tab==='jour'?vJour():vMois(tab);
+}
+
+function vJour(){
+  var now=new Date(),k=key(now),e=D[k]||{},i=info(k);
+  var ds=now.toLocaleDateString('fr-FR',{weekday:'long',day:'numeric',month:'long',year:'numeric'});
+  return'<div class="card"><small>Aujourd\'hui</small><div class="date">'+ds+'</div>'
+  +'<div class="big"><button onclick="stamp(\'m\')">Arrivée'+(e.m?'<br><small>'+e.m+'</small>':'')+'</button>'
+  +'<button onclick="stamp(\'s\')">Départ'+(e.s?'<br><small>'+e.s+'</small>':'')+'</button></div>'
+  +'<div>Durée du jour : <b>'+(i.ok?fm(i.w):'—')+'</b>'+(i.ok&&i.pa?' <small>(pause 30 min déduite)</small>':'')+'</div></div>'
+  +(short(k)?'<div class="red">⚠ Repos inférieur à 11 h par rapport à la veille.</div>':'');
+}
+
+function vMois(mo){
+  var y=C.y,s=mstats(y,mo),L=labs();
+  var h='<div class="card blk"><b>Heures supplémentaires</b><br><small>Temps travaillé du mois</small><div style="font-size:26px;font-weight:700">'+fm(s.w)+'</div><div class="grid">';
+  for(var q=0;q<4;q++)h+='<div><small>'+L[q]+'</small><b>'+fm(s.h[q])+'</b></div>';
+  h+='</div></div>';
+  h+='<div class="card"><b>Séries &gt; 6 j</b> : <span class="'+(s.ser.length?'red':'')+'">'+s.ser.length+(s.ser.length?' — '+serTxt(s.ser):'')+'</span></div>';
+  h+='<div class="card"><b>Repos hebdo &lt; 36 h</b> : <span class="'+(s.wk.length?'red':'')+'">'+s.wk.length+(s.wk.length?' — '+wkTxt(s.wk):'')+'</span></div>';
+  h+='<div class="card"><div class="tl"><div>Temps travaillé : <b>'+fm(s.w)+'</b></div><div>Présence : <b>'+fm(s.pr)+'</b></div><div>Pause : <b>'+fm(s.pa)+'</b></div>'
+  +'<div>Base réglable : <input type="time" value="'+p2(Math.floor(C.base/60))+':'+p2(C.base%60)+'" onchange="setBase(this.value)" style="width:100px"></div></div>'
+  +'<div style="margin-top:6px"><small>Jours travaillés : '+s.j+' · Fériés : '+s.fer+' · Absences : '+s.abs+' · OFF : '+s.off+'</small></div></div>';
+  h+='<div class="wrap"><table><tr><th>Date</th><th>Jour</th><th>Matin</th><th>Soir</th><th>Durée</th><th>Note</th></tr>';
+  s.days.forEach(function(r){
+    var dow=kd2d(r.k).getDay(),e=r.e;
+    var opts='<option value=""></option>'+NOTES.map(function(n){return'<option'+(e.n===n?' selected':'')+'>'+n+'</option>'}).join('');
+    if(e.n&&NOTES.indexOf(e.n)<0)opts+='<option selected>'+e.n.replace(/</g,'&lt;')+'</option>';
+    h+='<tr class="'+(r.al?'al ':'')+(dow===0||dow===6?'we':'')+'"><td>'+p2(r.d)+'/'+p2(mo+1)+'</td><td>'+JOURS[dow]+'</td>'
+    +'<td><input type="time" value="'+(e.m||'')+'" onchange="setv(\''+r.k+'\',\'m\',this.value)"></td>'
+    +'<td><input type="time" value="'+(e.s||'')+'" onchange="setv(\''+r.k+'\',\'s\',this.value)"></td>'
+    +'<td>'+(r.i.ok?fm(r.i.w):'')+(r.al?' ⚠':'')+'</td>'
+    +'<td><select onchange="setv(\''+r.k+'\',\'n\',this.value)">'+opts+'</select></td></tr>';
+  });
+  return h+'</table></div>';
+}
+
+function vRecap(){
+  var y=C.y,L=labs(),th='<tr><th>Mois</th><th>Jours</th><th>Heures</th>'+L.map(function(l){return'<th>'+l+'</th>'}).join('')+'<th>Séries &gt; 6 j</th><th>Repos hebdo &lt; 36 h</th></tr>';
+  var h='<h2>Par mois — '+y+'</h2><div class="wrap"><table>'+th,T={j:0,w:0,h:[0,0,0,0],s:0,wk:0};
+  for(var m=0;m<12;m++){
+    var s=mstats(y,m);T.j+=s.j;T.w+=s.w;T.s+=s.ser.length;T.wk+=s.wk.length;
+    for(var q=0;q<4;q++)T.h[q]+=s.h[q];
+    h+='<tr><td>'+MOIS[m]+'</td><td>'+s.j+'</td><td>'+fm(s.w)+'</td>'+s.h.map(function(x){return'<td>'+fm(x)+'</td>'}).join('')+'<td class="'+(s.ser.length?'red':'')+'">'+s.ser.length+'</td><td class="'+(s.wk.length?'red':'')+'">'+s.wk.length+'</td></tr>';
+  }
+  h+='<tr class="tot"><td>Total</td><td>'+T.j+'</td><td>'+fm(T.w)+'</td>'+T.h.map(function(x){return'<td>'+fm(x)+'</td>'}).join('')+'<td>'+T.s+'</td><td>'+T.wk+'</td></tr></table></div>';
+  h+='<h2>Par année</h2><div class="wrap"><table>'+th.replace('Mois','Année');
+  Object.keys(yrsAll()).sort().forEach(function(a){
+    var s=ystats(+a);
+    h+='<tr><td>'+a+'</td><td>'+s.j+'</td><td>'+fm(s.w)+'</td>'+s.h.map(function(x){return'<td>'+fm(x)+'</td>'}).join('')+'<td>'+s.ser+'</td><td>'+s.wk+'</td></tr>';
+  });
+  h+='</table></div><div class="btns"><button onclick="copyRecap()">Copier le récap</button><button onclick="csvMois()">CSV du mois</button><button onclick="csvAnnee()">CSV de l\'année</button></div>'
+  +'<p><small>Séries &gt; 6 j du mois, détail : consulter l\'onglet du mois concerné.</small></p>';
+  return h;
+}
+function yrsAll(){var o={};o[C.y]=1;for(var k in D)o[k.slice(0,4)]=1;return o}
+
+function dl(name,txt){
+  var a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob(['\ufeff'+txt],{type:'text/csv;charset=utf-8'}));
+  a.download=name;document.body.appendChild(a);a.click();a.remove();
+}
+function csvMois(){
+  var y=C.y,mo=curMo(),s=mstats(y,mo),o=['Date;Jour;Matin;Soir;Durée;Note'];
+  s.days.forEach(function(r){o.push([r.k,JOURS[kd2d(r.k).getDay()],r.e.m||'',r.e.s||'',r.i.ok?fm(r.i.w):'',(r.e.n||'').replace(/;/g,',')].join(';'))});
+  dl('pointage_'+y+'-'+p2(mo+1)+'.csv',o.join('\n'));
+}
+function csvAnnee(){
+  var y=C.y,L=labs(),o=['Mois;Jours;Heures;'+L.join(';')+';Séries > 6 j;Repos hebdo < 36 h'];
+  for(var m=0;m<12;m++){var s=mstats(y,m);o.push([MOIS[m],s.j,fm(s.w)].concat(s.h.map(fm),[s.ser.length,s.wk.length]).join(';'))}
+  dl('pointage_'+y+'.csv',o.join('\n'));
+}
+function copyRecap(){
+  var y=C.y,L=labs(),o=['Mois\tJours\tHeures\t'+L.join('\t')+'\tSéries > 6 j\tRepos hebdo < 36 h'];
+  for(var m=0;m<12;m++){var s=mstats(y,m);o.push([MOIS[m],s.j,fm(s.w)].concat(s.h.map(fm),[s.ser.length,s.wk.length]).join('\t'))}
+  var t=o.join('\n');
+  var ta=document.createElement('textarea');ta.value=t;document.body.appendChild(ta);ta.select();
+  try{document.execCommand('copy');alert('Récap copié.')}catch(e){prompt('Copier :',t)}
+  ta.remove();
+}
+startAuth();
+</script>
+</body>
+</html>
